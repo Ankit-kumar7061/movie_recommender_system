@@ -1,3 +1,23 @@
+import os
+import requests
+
+def download_similarity():
+    url = "https://github.com/Ankit-kumar7061/movie_recommender_system/releases/download/v1.0/similarity.pkl"
+    filename = "similarity.pkl"
+
+    if not os.path.exists(filename):
+        print("similarity.pkl not found! Downloading...")
+        response = requests.get(url, stream=True)
+
+        with open(filename, "wb") as file:
+            for chunk in response.iter_content(chunk_size=4096):
+                file.write(chunk)
+
+        print("Download completed: similarity.pkl")
+
+download_similarity()
+
+
 import pickle
 import streamlit as st
 import requests
