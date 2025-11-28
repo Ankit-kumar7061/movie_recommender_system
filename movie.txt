@@ -1,93 +1,279 @@
 import os
+import base64
 import pickle
 import streamlit as st
 import requests
+from dotenv import load_dotenv
+import re
+from streamlit_option_menu import option_menu
 
-# -------------------------------
-# DOWNLOAD similarity.pkl IF MISSING
-# -------------------------------
-def download_similarity():
-    url = "https://github.com/Ankit-kumar7061/movie_recommender_system/releases/download/v1.0/similarity.pkl"
-    filename = "similarity.pkl"
+# Load environment variables
+load_dotenv()
 
+# =========================================================================
+# 0. PAGE CONFIGURATION
+# =========================================================================
+st.set_page_config(page_title="Movie Recommender", layout="wide", initial_sidebar_state="collapsed")
+
+# =========================================================================
+# 1. SETUP & BACKGROUND
+# =========================================================================
+
+BACKGROUND_IMAGE_PATH = "bg.png"
+
+def add_bg(image_path):
+    try:
+        with open(image_path, "rb") as img:
+            encoded = base64.b64encode(img.read()).decode()
+
+        st.markdown(
+            f"""
+            <style>
+            .stApp {{
+                background-image: linear-gradient(rgba(0, 0, 0, 0.85), rgba(0, 0, 0, 0.85)), url("data:image/png;base64,{encoded}");
+                background-size: cover;
+                background-position: center;
+                background-attachment: fixed;
+                background-repeat: no-repeat;
+            }}
+            </style>
+            """,
+            unsafe_allow_html=True
+        )
+    except FileNotFoundError:
+        pass
+
+add_bg(BACKGROUND_IMAGE_PATH)
+
+# =========================================================================
+# 2. FILE DOWNLOADER
+# =========================================================================
+BASE_RELEASE_URL = "https://github.com/Ankit-kumar7061/movie_recommender_system/releases/download/v1.0"
+
+def download_file(filename):
+    url = f"{BASE_RELEASE_URL}/{filename}"
     if not os.path.exists(filename):
-        st.write("Downloading similarity.pkl... please wait...")
-        response = requests.get(url, stream=True)
+        with st.spinner(f"Downloading: **{filename}**..."):
+            try:
+                response = requests.get(url, stream=True)
+                if response.status_code == 200:
+                    with open(filename, "wb") as file:
+                        for chunk in response.iter_content(chunk_size=4096): file.write(chunk)
+                else: return False
+            except: return False
+    return True
 
-        with open(filename, "wb") as file:
-            for chunk in response.iter_content(chunk_size=4096):
-                file.write(chunk)
+download_file("similarity.pkl")
+download_file("movie_list.pkl")
 
-        st.write("Download completed: similarity.pkl")
-
-download_similarity()
-
-
-# -------------------------------
-# TMDB POSTER FETCH (LIVE)
-# -------------------------------
+# =========================================================================
+# 3. API & LOGIC (Updated for 15 Recommendations)
+# =========================================================================
 def fetch_poster(movie_id):
-    API_KEY = "0167ad7d5f349353b158f919714f8e6b"  # TMDB API KEY
-    url = f"https://api.themoviedb.org/3/movie/{movie_id}?api_key={API_KEY}&language=en-US"
+    API_KEY = os.getenv("TMDB_API_KEY")
+    if not API_KEY: return "https://via.placeholder.com/500?text=API+Missing"
+    try:
+        data = requests.get(f"https://api.themoviedb.org/3/movie/{movie_id}?api_key={API_KEY}").json()
+        return "https://image.tmdb.org/t/p/w500" + data.get("poster_path") if data.get("poster_path") else "https://via.placeholder.com/500"
+    except: return "https://via.placeholder.com/500"
 
-    data = requests.get(url).json()
-    poster_path = data.get('poster_path')
-
-    if poster_path:
-        return "https://image.tmdb.org/t/p/w500" + poster_path
-    else:
-        return "https://via.placeholder.com/500x750?text=No+Poster"
-
-
-# -------------------------------
-# RECOMMENDATION FUNCTION
-# -------------------------------
 def recommend(movie):
-    index = movies[movies['title'] == movie].index[0]
-    distances = sorted(list(enumerate(similarity[index])), reverse=True, key=lambda x: x[1])
+    try:
+        index = movies[movies["title"] == movie].index[0]
+        # Fetching top 15 similar movies (index 1 to 15)
+        distances = sorted(list(enumerate(similarity[index])), reverse=True, key=lambda x: x[1])[1:16]
+        
+        names, posters = [], []
+        for i in distances:
+            names.append(movies.iloc[i[0]].title)
+            posters.append(fetch_poster(movies.iloc[i[0]].movie_id))
+        return names, posters
+    except: return [], []
 
-    recommended_movie_names = []
-    recommended_movie_posters = []
+# =========================================================================
+# 4. LOAD DATA & CUSTOM SORTING LOGIC
+# =========================================================================
 
-    for i in distances[1:6]:
-        movie_id = movies.iloc[i[0]].movie_id
-        recommended_movie_names.append(movies.iloc[i[0]].title)
-        recommended_movie_posters.append(fetch_poster(movie_id))
+try:
+    movies = pickle.load(open("movie_list.pkl", "rb"))
+    similarity = pickle.load(open("similarity.pkl", "rb"))
+    movie_list_raw = movies["title"].tolist()
+except:
+    st.error("Data Error.")
+    st.stop()
 
-    return recommended_movie_names, recommended_movie_posters
+def custom_sort_key(title):
+    # Sorts by: Letters (1) -> Numbers (2) -> Symbols (3)
+    if not title: return (4, title)
+    first_char = title[0].lower()
+    
+    if 'a' <= first_char <= 'z':
+        return (1, title.lower()) 
+    elif '0' <= first_char <= '9':
+        return (2, title)         
+    else:
+        return (3, title)         
 
+movie_list = sorted(movie_list_raw, key=custom_sort_key)
 
-# -------------------------------
-# STREAMLIT UI
-# -------------------------------
-st.header('🎬 Movie Recommender System')
+# =========================================================================
+# 5. CSS STYLING
+# =========================================================================
+st.markdown(
+    """
+    <style>
+    /* Hide Standard Elements */
+    header {visibility: hidden;}
+    div[data-testid="stToolbar"] {display: none;}
+    .block-container {padding-top: 0.5rem; padding-bottom: 0rem;}
 
-movies = pickle.load(open('movie_list.pkl','rb'))
-similarity = pickle.load(open('similarity.pkl','rb'))
+    /* -------------------------------------------------------- */
+    /* 🔥 EXTRA COMPACT NAVBAR STYLING 🔥 */
+    /* -------------------------------------------------------- */
+    
+    /* Navigation Links */
+    .nav-link {
+        transition: all 0.2s ease-in-out !important;
+        border: 1px solid transparent !important;
+    }
 
-movie_list = movies['title'].values
+    /* Hover Effect (Glow + Zoom) */
+    .nav-link:hover {
+        background-color: rgba(255, 255, 255, 0.1) !important;
+        border: 1px solid #e50914 !important; /* Red Border */
+        transform: scale(1.05) !important;
+        color: #ffffff !important;
+        box-shadow: 0 0 8px rgba(229, 9, 20, 0.6) !important;
+    }
 
-selected_movie = st.selectbox(
-    "Type or select a movie from the dropdown",
-    movie_list
+    /* Active Tab Styling */
+    .nav-link-selected {
+        background-color: #e50914 !important;
+        color: white !important;
+        box-shadow: 0 2px 8px rgba(0,0,0,0.5) !important;
+    }
+    
+    /* -------------------------------------------------------- */
+
+    /* Movie Poster Hover */
+    div[data-testid="stImage"] img { border-radius: 8px; transition: transform 0.3s ease; }
+    div[data-testid="stImage"]:hover img { transform: scale(1.05); box-shadow: 0 0 20px rgba(229, 9, 20, 0.8); cursor: pointer; }
+
+    /* Text & Buttons */
+    h1, h2, h3, p { color: white; }
+    .stButton > button { background-color: #e50914; color: white; border: none; padding: 8px 25px; font-weight: bold; }
+    .stButton > button:hover { background-color: #b20710; transform: scale(1.02); }
+    </style>
+    """,
+    unsafe_allow_html=True
 )
 
-if st.button('Show Recommendation'):
-    recommended_movie_names, recommended_movie_posters = recommend(selected_movie)
-    col1, col2, col3, col4, col5 = st.columns(5)
+# =========================================================================
+# 6. HEADER (Logo Left | Extra Small Nav Right)
+# =========================================================================
 
-    with col1:
-        st.text(recommended_movie_names[0])
-        st.image(recommended_movie_posters[0])
-    with col2:
-        st.text(recommended_movie_names[1])
-        st.image(recommended_movie_posters[1])
-    with col3:
-        st.text(recommended_movie_names[2])
-        st.image(recommended_movie_posters[2])
-    with col4:
-        st.text(recommended_movie_names[3])
-        st.image(recommended_movie_posters[3])
-    with col5:
-        st.text(recommended_movie_names[4])
-        st.image(recommended_movie_posters[4])
+col_logo, col_nav = st.columns([1, 2]) 
+
+with col_logo:
+    # Logo
+    st.markdown("<h4 style='color: #e50914; font-family: Arial Black; margin: 0; padding-top: 10px;'>MOVIE<span style='color: white;'>X</span></h4>", unsafe_allow_html=True)
+
+with col_nav:
+    # EXTRA COMPACT NAVBAR
+    selected = option_menu(
+        menu_title=None, 
+        options=["Home", "About Me", "Contact"], 
+        icons=["house", "person", "envelope"], 
+        menu_icon="cast", 
+        default_index=0, 
+        orientation="horizontal",
+        styles={
+            "container": {
+                "padding": "0!important", 
+                "background-color": "transparent", 
+                "display": "flex", 
+                "justify-content": "flex-end"
+            },
+            "icon": {"color": "white", "font-size": "10px"}, 
+            "nav-link": {
+                "font-size": "12px", 
+                "text-align": "center", 
+                "margin": "0px 3px", 
+                "padding": "5px 10px", 
+                "color": "white",
+                "border-radius": "3px"
+            },
+            "nav-link-selected": {"background-color": "#e50914"}, 
+        }
+    )
+
+st.markdown("<hr style='margin-top: 0; margin-bottom: 10px; border-color: #333;'>", unsafe_allow_html=True)
+
+# =========================================================================
+# 7. PAGE CONTENT (Updated to show 15 posters in 5x3 grid)
+# =========================================================================
+
+if selected == "Home":
+    st.markdown("<h1 style='text-align: center; color: #e50914; font-weight: 900;'>🎬 Movie Recommender</h1>", unsafe_allow_html=True)
+    st.markdown("<p style='text-align: center; color: #ccc; font-size: 16px;'>Find movies similar to your favorites instantly!</p>", unsafe_allow_html=True)
+
+    selected_movie = st.selectbox("Select a Movie", movie_list)
+
+    if st.button("Show Recommendation"):
+        names, posters = recommend(selected_movie)
+        
+        if names:
+            st.markdown("---")
+            
+            # --- Row 1 (First 5 movies: Index 0 to 4) ---
+            cols1 = st.columns(5)
+            for i in range(min(5, len(names))):
+                 with cols1[i]:
+                     st.image(posters[i], use_container_width=True)
+                     st.caption(names[i])
+
+            # --- Row 2 (Next 5 movies: Index 5 to 9) ---
+            if len(names) > 5:
+                 st.markdown("<br>", unsafe_allow_html=True)
+                 cols2 = st.columns(5)
+                 
+                 for i in range(5, min(10, len(names))):
+                      # i - 5 maps the index 5, 6, 7, 8, 9 back to column index 0, 1, 2, 3, 4
+                      with cols2[i - 5]: 
+                          st.image(posters[i], use_container_width=True)
+                          st.caption(names[i])
+            
+            # --- Row 3 (Final 5 movies: Index 10 to 14) ---
+            if len(names) > 10:
+                 st.markdown("<br>", unsafe_allow_html=True)
+                 cols3 = st.columns(5)
+                 
+                 for i in range(10, min(15, len(names))):
+                      # i - 10 maps the index 10, 11, 12, 13, 14 back to column index 0, 1, 2, 3, 4
+                      with cols3[i - 10]: 
+                          st.image(posters[i], use_container_width=True)
+                          st.caption(names[i])
+
+
+elif selected == "About Me":
+    st.markdown("<h2 style='color: #e50914;'>👋 About Me</h2>", unsafe_allow_html=True)
+    c1, c2 = st.columns([2, 1])
+    with c1:
+        st.markdown("""
+        I'm **Ankit Kumar**, a Python Developer & MCA Student.<br>
+        I build intelligent apps using **ML, Streamlit, and Django**.
+        <br><br>
+        <b>🚀 Tech Stack:</b> Python, SQL, Machine Learning, Generative AI.
+        """, unsafe_allow_html=True)
+    with c2:
+        st.info("Passionate about solving problems through code.")
+
+elif selected == "Contact":
+    st.markdown("<h2 style='color: #e50914;'>📬 Contact Me</h2>", unsafe_allow_html=True)
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        st.markdown("<div style='background:#222; padding:15px; border-radius:10px; text-align:center; border-bottom:3px solid #e50914;'><h5>📱 Phone</h5><p style='font-size:14px'>+91 70618 45540</p></div>", unsafe_allow_html=True)
+    with c2:
+        st.markdown("<a href='https://github.com/Ankit-kumar7061' target='_blank' style='text-decoration:none; color:white;'><div style='background:#222; padding:15px; border-radius:10px; text-align:center; border-bottom:3px solid white;'><h5>🐙 GitHub</h5><p style='font-size:14px'>Check Repos</p></div></a>", unsafe_allow_html=True)
+    with c3:
+        st.markdown("<a href='https://www.linkedin.com/in/ankit-kumar5' target='_blank' style='text-decoration:none; color:white;'><div style='background:#222; padding:15px; border-radius:10px; text-align:center; border-bottom:3px solid #0077b5;'><h5>💼 LinkedIn</h5><p style='font-size:14px'>Connect</p></div></a>", unsafe_allow_html=True)
